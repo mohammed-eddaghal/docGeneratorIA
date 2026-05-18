@@ -221,6 +221,109 @@ def convert_all() -> list:
     return results
 
 
+# ── Claude API integration ────────────────────────────────────────────────────
+
+TARGET_MD = OUTPUT_DIR / "DPU_Extenstion_Réservoir Modèle.md"
+
+
+def ask_claude(markdown_content: str, user_prompt: str) -> str:
+    """
+    Send the Markdown content + user prompt to Claude and return the response.
+    Reads ANTHROPIC_API_KEY from the environment.
+    """
+    import anthropic
+
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        raise EnvironmentError(
+            "ANTHROPIC_API_KEY is not set.\n"
+            "Add this line to your ~/.zshrc and restart the terminal:\n"
+            '  export ANTHROPIC_API_KEY="sk-ant-..."'
+        )
+
+    client = anthropic.Anthropic(api_key=api_key)
+
+    system_prompt = (
+        "You are a helpful document assistant. "
+        "The user will provide a Markdown document and ask you to modify or improve it. "
+        "Return the full updated Markdown document unless the user asks for something else."
+    )
+
+    message = client.messages.create(
+        model="claude-sonnet-4-6",
+        max_tokens=1024,
+        system=system_prompt,
+        messages=[
+            {
+                "role": "user",
+                "content": (
+                    f"Here is the Markdown document:\n\n"
+                    f"```markdown\n{markdown_content}\n```\n\n"
+                    f"Your task:\n{user_prompt}"
+                ),
+            }
+        ],
+    )
+
+    return message.content[0].text
+
+
+def claude_session(md_path: Path) -> None:
+    """Interactive loop: read MD file → get user prompt → call Claude → show result."""
+
+    if not md_path.exists():
+        print(f"\n⚠️  Markdown file not found: {md_path}")
+        print("   Run the converter first, then try again.")
+        return
+
+    print("\n" + "=" * 55)
+    print("  Claude AI Assistant")
+    print("=" * 55)
+    print(f"  📄 Document loaded: {md_path.name}")
+    print("  Type your request below (empty input = quit).\n")
+
+    markdown_content = md_path.read_text(encoding="utf-8")
+
+    while True:
+        try:
+            user_prompt = input("🧠 Your prompt: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n\n👋 Exiting Claude session.")
+            break
+
+        if not user_prompt:
+            print("👋 Exiting Claude session.")
+            break
+
+        print("\n⏳ Sending to Claude …\n")
+        try:
+            response = ask_claude(markdown_content, user_prompt)
+        except EnvironmentError as e:
+            print(f"❌ {e}")
+            break
+        except Exception as e:
+            print(f"❌ Claude API error: {e}")
+            break
+
+        print("─" * 55)
+        print(response)
+        print("─" * 55)
+
+        # Offer to save the updated document
+        try:
+            save = input("\n💾 Save Claude's response as the new Markdown? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+
+        if save == "y":
+            md_path.write_text(response, encoding="utf-8")
+            print(f"✅ Saved → {md_path.relative_to(BASE_DIR)}\n")
+            markdown_content = md_path.read_text(encoding="utf-8")
+        else:
+            print()
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -239,8 +342,13 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"\n❌ Error: {e}")
             sys.exit(1)
+        # ── Launch Claude session on the converted file ───────────────────────
+        md_out = OUTPUT_DIR / (target.stem + ".md")
+        claude_session(md_out)
     else:
         # Convert all files in templates/
         results = convert_all()
         if results:
-            print(f"\n✨ Done! {len(results)} file(s) saved to '{OUTPUT_DIR}/'.\n")
+            print(f"\n✨ Done! {len(results)} file(s) saved to '{OUTPUT_DIR}'.\n")
+        # ── Launch Claude session on the main target document ─────────────────
+        claude_session(TARGET_MD)
